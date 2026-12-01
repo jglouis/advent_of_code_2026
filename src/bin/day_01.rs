@@ -17,19 +17,12 @@ fn product_of_ids<'a>(counts: impl Iterator<Item = &'a (u32, u32)>) -> u64 {
     counts.take(3).map(|&(id, _)| id as u64).product()
 }
 
-fn part1(input: &str) -> u64 {
-    product_of_ids(sorted_counts(input).iter())
-}
-
-fn part2(input: &str) -> u64 {
-    product_of_ids(sorted_counts(input).iter().rev())
-}
-
 fn main() {
     let input = fs::read_to_string("data/day_01.txt").expect("fail to read data/day_01.txt");
+    let sorted_counts = sorted_counts(&input);
 
-    println!("part 1: {}", part1(&input));
-    println!("part 2: {}", part2(&input));
+    println!("part 1: {}", product_of_ids(sorted_counts.iter()));
+    println!("part 2: {}", product_of_ids(sorted_counts.iter().rev()));
 }
 
 #[cfg(test)]
@@ -62,12 +55,12 @@ mod tests {
 
     #[test]
     fn part1_example() {
-        assert_eq!(part1(EXAMPLE), 186276);
+        assert_eq!(product_of_ids(sorted_counts(EXAMPLE).iter()), 186276);
     }
 
     #[test]
     fn part2_example() {
-        assert_eq!(part2(EXAMPLE), 193050);
+        assert_eq!(product_of_ids(sorted_counts(EXAMPLE).iter().rev()), 193050);
     }
 
 }
