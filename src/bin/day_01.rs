@@ -14,15 +14,33 @@ fn main() {
         }
     }
 
+    let mut solution = 1;
+
+    println!("most commons");
+    println!("------------");
+
     let mut sorted: Vec<(&u32, &u32)> = counts.iter().collect();
     sorted.sort_by(|a, b| b.1.cmp(a.1));
-
-    let mut solution = 1;
     for (id, count) in sorted.iter().take(3) {
         println!("{id}: {count}");
         solution *= *id; 
     }
 
+    println!();
+
+    println!("{solution}");
+
+    println!("least commons");
+    println!("-------------");
+
+    let mut sorted: Vec<(&u32, &u32)> = counts.iter().collect();
+    sorted.sort_by_key(|&(_, v)| *v);
+    solution = 1;
+    for (id, count) in sorted.iter().take(3) {
+        println!("{id}: {count}");
+        solution *= *id; 
+    }
+    
     println!("{solution}")
 
 }
