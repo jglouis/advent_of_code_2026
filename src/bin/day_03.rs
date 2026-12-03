@@ -1,4 +1,4 @@
-use std::{fs, io::BufRead};
+use std::fs;
 
 fn main() {
     let map = read_file_to_bool_matrix("data/day_03.txt").expect("Cannot open data file");
@@ -10,61 +10,22 @@ fn main() {
 
 /// Produces a map of boolean. True if there is a tree at that position.
 fn read_file_to_bool_matrix(path: &str) -> Result<Vec<Vec<bool>>, std::io::Error> {
-    let file = fs::File::open(path)?;
-    let reader = std::io::BufReader::new(file);
-    let char_matrix: Vec<Vec<bool>> = reader
+    let content = fs::read_to_string(path)?;
+    Ok(content
         .lines()
-        .filter_map(|line_result| {
-            line_result.ok().map(|line| line.chars().map(|c| c == '#').collect::<Vec<bool>>())
-        })
-        .collect();
-    Ok(char_matrix)
+        .map(|line| line.chars().map(|c| c == '#').collect())
+        .collect())
 }
 
-fn count_square_of_trees(map: &Vec<Vec<bool>>) -> u32 {
-    let mut row = 0;
-    let mut column = 0;
+/// Counts axis-aligned squares whose four corners are trees.
+fn count_square_of_trees(map: &[Vec<bool>]) -> u32 {
+    let rows = map.len();
+    let cols = map[0].len();
     let mut count = 0;
-    loop {
-        if map[row][column] {
-            let mut next_tree_column = column + 1;
-            while next_tree_column < map[row].len() {
-                if map[row][next_tree_column] {
-                    let square_size = next_tree_column - column;
-                    let bottom_row = row + square_size;
-                    if bottom_row < map.len()
-                    && map[bottom_row][column]
-                    && map[bottom_row][next_tree_column]
-                    {
-                        count += 1;
-                    }
-                }
-                next_tree_column += 1;
-                if map[row].len() == next_tree_column {
-                    break;
-                }
-            }
-        }
-        column += 1;
-        if column == map[0].len() {
-            column = 0;
-            row += 1;
-            if row == map.len() {
-                return count;
-            }
-        }
-    }
-}
-
-fn count_rotated_square_of_trees(map: &Vec<Vec<bool>>) -> u32 {
-    let rows = map.len() as i64;
-    let cols = map[0].len() as i64;
-    let mut count = 0;
-
-    // Axis-aligned squares: top-left (r, c), size s > 0
+    // Top-left corner (r, c), side length s > 0.
     for r in 0..rows {
         for c in 0..cols {
-            if !map[r as usize][c as usize] {
+            if !map[r][c] {
                 continue;
             }
             for s in 1..cols - c {
@@ -72,55 +33,42 @@ fn count_rotated_square_of_trees(map: &Vec<Vec<bool>>) -> u32 {
                 if r2 >= rows {
                     break;
                 }
-                if map[r as usize][(c + s) as usize]
-                    && map[r2 as usize][c as usize]
-                    && map[r2 as usize][(c + s) as usize]
-                {
+                if map[r][c + s] && map[r2][c] && map[r2][c + s] {
                     count += 1;
                 }
             }
         }
     }
+    count
+}
 
-    // Rotated (45°) squares: top corner (r, c), step (dr, dc) with dr > 0, dc > 0
+/// Counts squares at any orientation whose four corners are trees.
+fn count_rotated_square_of_trees(map: &[Vec<bool>]) -> u32 {
+    let rows = map.len();
+    let cols = map[0].len();
+    let mut count = 0;
+    // Top corner (r, c), edge vector (dr, dc) with dr >= 0, dc >= 1.
+    // dr == 0 gives the axis-aligned squares; each square is counted once.
     for r in 0..rows {
         for c in 0..cols {
-            if !map[r as usize][c as usize] {
+            if !map[r][c] {
                 continue;
             }
-            for dr in 1..rows {
-                for dc in 1..cols {
-                    let cr = r + dr;
-                    let cc = c + dc;
+            for dr in 0..=c {
+                for dc in 1..cols - c {
                     let br = r + dr + dc;
-                    let bc = c + dc - dr;
-                    let lr = r + dc;
-                    let lc = c as i64 - dr;
-
-                    if cr < 0 || cr >= rows
-                        || cc < 0 || cc >= cols
-                        || br < 0 || br >= rows
-                        || bc < 0 || bc >= cols
-                        || lr < 0 || lr >= rows
-                        || lc < 0 || lc >= cols
-                    {
-                        continue;
+                    if br >= rows {
+                        break;
                     }
-
-                    if map[cr as usize][cc as usize]
-                        && map[br as usize][bc as usize]
-                        && map[lr as usize][lc as usize]
-                    {
+                    if map[r + dr][c + dc] && map[br][c + dc - dr] && map[r + dc][c - dr] {
                         count += 1;
                     }
                 }
             }
         }
     }
-
     count
 }
-
 
 #[cfg(test)]
 mod tests {
