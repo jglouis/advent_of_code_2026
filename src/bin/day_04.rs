@@ -5,6 +5,14 @@ fn main() {
     let input = fs::read_to_string(path).expect("Cannot find data file");
     let total = total_instr(&input);
     println!("{total}");
+    let total_one_barcode = one_barcode_instr(&input);
+    println!("{total_one_barcode}");
+}
+
+/// Returns the shortest instruction length when all the lines form one big barcode.
+fn one_barcode_instr(input: &str) -> usize {
+    let barcode: String = input.lines().map(str::trim).collect();
+    min_instr(&barcode)
 }
 
 fn total_instr(input: &str) -> usize {
@@ -58,5 +66,11 @@ mod tests {
             ";
         let total = total_instr(&input);
         assert_eq!(total, 16);
+    }
+
+    #[test]
+    fn one_barcode_instr_ignores_line_breaks() {
+        assert_eq!(one_barcode_instr("rgbr\ngbrg\nbr\n"), 3);
+        assert_eq!(one_barcode_instr("r?\n?g\n"), 2);
     }
 }
