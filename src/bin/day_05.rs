@@ -1,12 +1,14 @@
 use std::{collections::HashSet, fs};
 
 const MAX_PRESSES: usize = 3;
+const MAX_DISPLAY_VALUE: u128 = 9999; // Max 4 digits
 
 fn main() {
     let path = "data/day_05.txt";
     let input = fs::read_to_string(path).expect("Cannot find data file");
     let buttons = buttons(&input);
-    println!("{}", reachable_sum(&buttons));
+    println!("{}", reachable_sum(&buttons, MAX_PRESSES, u128::MAX));
+    println!("{}", reachable_sum(&buttons, usize::MAX, MAX_DISPLAY_VALUE));
 }
 
 /// Extracts the labels between `[` and `]`, e.g. `"[9] [*9]"` -> `["9", "*9"]`.
@@ -18,17 +20,25 @@ fn buttons(input: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Sums every distinct value reachable from 0 in at most `MAX_PRESSES` presses.
-fn reachable_sum(buttons: &[&str]) -> u128 {
+/// Sums every distinct value reachable from 0 in at most `max_presses` presses.
+///
+/// A press whose result would exceed `max_value` does nothing, so the display
+/// never shows anything above it.
+fn reachable_sum(buttons: &[&str], max_presses: usize, max_value: u128) -> u128 {
     let mut reachable = HashSet::from([0]);
     // Values first reached at the previous depth: only these need expanding.
     let mut frontier = vec![0];
-    for _ in 0..MAX_PRESSES {
+    for _ in 0..max_presses {
+        // No new value last round: more presses cannot reach anything new.
+        if frontier.is_empty() {
+            break;
+        }
         let mut next = Vec::new();
         for &value in &frontier {
             for button in buttons {
                 let new_value = press(button, value);
-                if reachable.insert(new_value) {
+                // An ignored press leaves `value`, which is already known.
+                if new_value <= max_value && reachable.insert(new_value) {
                     next.push(new_value);
                 }
             }
@@ -72,7 +82,16 @@ mod tests {
     #[test]
     fn example() {
         let buttons = buttons("[9] [*9] [/2] [1->9] [oct] [bksp]");
-        assert_eq!(reachable_sum(&buttons), 4268);
+        assert_eq!(reachable_sum(&buttons, MAX_PRESSES, u128::MAX), 4268);
+    }
+
+    #[test]
+    fn example_any_number_of_presses() {
+        let buttons = buttons("[9] [*9] [/2] [1->9] [oct] [bksp]");
+        assert_eq!(
+            reachable_sum(&buttons, usize::MAX, MAX_DISPLAY_VALUE),
+            35332647
+        );
     }
 
     #[test]
