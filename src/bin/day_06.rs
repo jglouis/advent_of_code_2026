@@ -13,22 +13,20 @@ fn main() {
     println!("{x},{y}");
 }
 
-#[derive(Default, Copy, Clone)]
+#[derive(Default)]
 struct Light {
-    neighbours: [usize; 4],
+    neighbours: Vec<usize>,
 }
 
 impl Light {
     fn add_neighbour(&mut self, neighbour_id: usize) {
         if !self.neighbours.contains(&neighbour_id) {
-            if let Some(slot) = self.neighbours.iter_mut().find(|n| **n == 0) {
-                *slot = neighbour_id;
-            }
+            self.neighbours.push(neighbour_id);
         }
     }
 
     fn neighbours(&self) -> impl Iterator<Item = usize> + '_ {
-        self.neighbours.iter().copied().filter(|&n| n != 0)
+        self.neighbours.iter().copied()
     }
 }
 
@@ -40,8 +38,9 @@ fn parse(input: &str) -> Vec<Light> {
             let left: usize = left.parse().unwrap();
             for r in right.split(',') {
                 let r: usize = r.parse().unwrap();
+                // Grow the list so both IDs are valid indices.
                 if lights.len() <= left.max(r) {
-                    lights.resize(left.max(r) + 1, Light::default());
+                    lights.resize_with(left.max(r) + 1, Light::default);
                 }
                 // Each connection is listed once, so record it both ways.
                 lights[left].add_neighbour(r);
@@ -55,7 +54,7 @@ fn parse(input: &str) -> Vec<Light> {
 /// Corners are the only lights with exactly two neighbours.
 fn corners(lights: &[Light]) -> Vec<usize> {
     (0..lights.len())
-        .filter(|&id| lights[id].neighbours().count() == 2)
+        .filter(|&id| lights[id].neighbours.len() == 2)
         .collect()
 }
 
@@ -75,11 +74,7 @@ fn center_light(lights: &[Light]) -> usize {
 
 /// Coordinates of `target` once the grid is oriented so that every anchor
 /// light sits at its required coordinates.
-fn light_position(
-    lights: &[Light],
-    anchors: &[(usize, (i64, i64))],
-    target: usize,
-) -> (i64, i64) {
+fn light_position(lights: &[Light], anchors: &[(usize, (i64, i64))], target: usize) -> (i64, i64) {
     // Two corners on the same side of the grid: any corner, and the nearest other one.
     let corners = corners(lights);
     let a = corners[0];
