@@ -3,11 +3,10 @@ use std::{collections::HashMap, fs};
 fn main() {
     let input = fs::read_to_string("data/day_07.txt").unwrap();
     let instructions = parse(&input);
-    for instr in instructions.0.iter() {
-        println!("{instr:?}");
-    }
-    let coord = shovel_coord(instructions);
-    println!("{coord:?}");
+    let coord = find(instructions.clone(), "SHOVEL");
+    println!("SHOVEL: {coord:?}");
+    let coord = find(instructions, "X");
+    println!("X: {coord:?}");
 }
 
 type Coord = (i32, i32);
@@ -70,47 +69,66 @@ fn parse(input: &str) -> Instructions {
     (instructions_at, instructions_from, instructions_between)
 }
 
-fn shovel_coord(mut instructions: Instructions) -> (i32, i32) {
-    // The maps contains the location that are already known.
+fn find(mut instructions: Instructions, target: &str) -> (i32, i32) {
     let mut coord_by_location: HashMap<String, Coord> = HashMap::new();
-    // At instructions
-    for at in instructions.0 { // This is easy
+    for at in instructions.0 {
         coord_by_location.insert(at.0, at.1);
     }
-    let mut i;
-    while !coord_by_location.contains_key("SHOVEL") {
-        i = 0;
+
+    loop {
+        if coord_by_location.contains_key(target) {
+            break;
+        }
+
+        let mut progress_made = false;
+
         // From instructions
+        let mut i = 0;
         while i < instructions.1.len() {
             let instr = instructions.1[i].clone();
-            // Check if the location name referenced in the from instructions
-            // is already in the map.
             if let Some(from_coord) = coord_by_location.get(&instr.2) {
                 let new_coord = add(&instr.1, &from_coord);
                 coord_by_location.insert(instr.0, new_coord);
-                // Don't forget to remove this instructions since it has been consumed.
                 instructions.1.remove(i);
+                progress_made = true;
             } else {
                 i += 1;
             }
         }
-        i = 0;
+
         // Between instructions
+        i = 0;
         while i < instructions.2.len() {
             let instr = instructions.2[i].clone();
-            // Check if both location names are in the map.
-            if let (Some(between_coord1), Some(between_coord2)) = (
+            if let (Some(c1), Some(c2)) = (
                 coord_by_location.get(&instr.1),
-                coord_by_location.get(&instr.2),) {
-                let new_coord = between(&between_coord1, &between_coord2);
+                coord_by_location.get(&instr.2),
+            ) {
+                let new_coord = between(&c1, &c2);
                 coord_by_location.insert(instr.0, new_coord);
                 instructions.2.remove(i);
+                progress_made = true;
             } else {
                 i += 1;
             }
         }
+
+        if !progress_made {
+eprintln!("Cannot resolve '{}'. Remaining unresolved instructions:", target);
+    
+    for (i, instr) in instructions.1.iter().enumerate() {
+        eprintln!("  From: {} is {:?} from {} (needs {})", 
+            instr.0, instr.1, instr.2, instr.2);
     }
-    *coord_by_location.get("SHOVEL").unwrap()
+    for (i, instr) in instructions.2.iter().enumerate() {
+        eprintln!("  Between: {} is between {} and {} (needs {} and {})", 
+            instr.0, instr.1, instr.2, instr.1, instr.2);
+    }
+            panic!("Cannot resolve {}: circular or missing dependency", target);
+        }
+    }
+
+    *coord_by_location.get(target).unwrap()
 }
 
 #[cfg(test)]
@@ -130,7 +148,7 @@ mod tests {
             D is between E and B
             ";
         let instructions = parse(&input);
-        let coord = shovel_coord(instructions);
+        let coord = find(instructions, "SHOVEL");
         assert_eq!(coord, (10185,13797));
     }
 }
