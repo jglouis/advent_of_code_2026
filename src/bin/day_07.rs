@@ -48,13 +48,17 @@ impl Equation {
 fn main() {
     let input = fs::read_to_string("data/day_07.txt").unwrap();
     let (eqs, ids) = parse(&input);
-    let shovel_coord = find(eqs.clone(), &ids, "SHOVEL");
-    println!("SHOVEL: {shovel_coord:?}");
-    let x_coord = find(eqs, &ids, "X");
-    println!("X: {x_coord:?}");
+    if let Some(shovel_coord) = find(eqs.clone(), &ids, "SHOVEL") {
+        println!("SHOVEL: {shovel_coord:?}");
+    }
+    if let Some(x_coord) = find(eqs, &ids, "X") {
+        println!("X: {x_coord:?}");
+    }
 }
 
-fn find(eqs: Vec<Equation>, ids: &HashMap<String, usize>, target: &str) -> Coord {
+/// Try to deduce `target` [Coord] given a a set of equations `eq` and parameters `ids`.
+/// Returns `None`, if target is not to be found.
+fn find(eqs: Vec<Equation>, ids: &HashMap<String, usize>, target: &str) -> Option<Coord> {
     // Gauss-Jordan elimination. pivots[var] = the row that "owns" var.
     // Invariant: a pivot variable appears in its own row only (coef 1).
     let mut pivots: HashMap<usize, Equation> = HashMap::new();
@@ -62,7 +66,7 @@ fn find(eqs: Vec<Equation>, ids: &HashMap<String, usize>, target: &str) -> Coord
         // Remove every already-pivoted variable from the new equation.
         let known: Vec<usize> = eq.coefs.keys().copied().filter(|v| pivots.contains_key(v)).collect();
         for v in known {
-            if let Some(k) = eq.coefs.get(&v).copied() {
+            if let Some(k) = eq.coefs.get(&v) {
                 eq.add_scaled(&pivots[&v], k.neg());
             }
         }
@@ -75,19 +79,19 @@ fn find(eqs: Vec<Equation>, ids: &HashMap<String, usize>, target: &str) -> Coord
         eq.scale(k.inv());
         // ... and remove it from every older pivot row.
         for row in pivots.values_mut() {
-            if let Some(c) = row.coefs.get(&p).copied() {
+            if let Some(c) = row.coefs.get(&p) {
                 row.add_scaled(&eq, c.neg());
             }
         }
-        pivots.insert(p, eq.clone());
+        pivots.insert(p, eq);
+        // A variable is determined if its row contains nothing but itself.
+        if let Some(row) = ids.get(target).and_then(|v| pivots.get(v)) {
+            if row.coefs.len() == 1 {
+                return Some((row.cx.n / row.cx.d, row.cy.n / row.cy.d));
+            }
+        }
     }
-
-    // A variable is determined if its row contains nothing but itself.
-    let row = ids.get(target).and_then(|v| pivots.get(v));
-    match row {
-        Some(r) if r.coefs.len() == 1 =>return( r.cx.n / r.cx.d, r.cy.n / r.cy.d),
-        _ => panic!("{target}: not determined"),
-    }
+    None
 }
 
 fn parse(input: &str) -> (Vec<Equation>, HashMap<String, usize>) {
@@ -144,7 +148,7 @@ mod tests {
             D is between E and B
             ";
         let (equations, ids) = parse(&input);
-        let coord = find(equations, &ids, "SHOVEL");
+        let coord = find(equations, &ids, "SHOVEL").expect("Item not found!");
         assert_eq!(coord, (10185,13797));
     }
 }
