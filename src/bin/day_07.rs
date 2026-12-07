@@ -1,27 +1,39 @@
-use std::fs;
+use std::{collections::HashMap, fs};
 
 fn main() {
     let input = fs::read_to_string("data/day_07.txt").unwrap();
     let instructions = parse(&input);
-    for instr in instructions.iter() {
+    for instr in instructions.0.iter() {
         println!("{instr:?}");
     }
-    let coord = shovel_coord(&instructions);
+    let coord = shovel_coord(instructions);
     println!("{coord:?}");
 }
 
 type Coord = (i32, i32);
 type LocationName = String;
+// At, From, Between -> to avoid sorting htem
+type Instructions = (Vec<At>, Vec<From>, Vec<Between>);
 
-#[derive(Debug)]
-enum Instruction {
-    At(LocationName, Coord),
-    From(LocationName, Coord, LocationName),
-    Between(LocationName, LocationName, LocationName),
+type At = (LocationName, Coord);
+type From = (LocationName, Coord, LocationName);
+type Between = (LocationName, LocationName, LocationName); // Means exactly halfway!
+
+fn add(a: &Coord, b: &Coord) -> Coord {
+    let new_coord_x = a.0 + b.0;
+    let new_coord_y = a.1 + b.1;
+    (new_coord_x, new_coord_y)
 }
 
-fn parse(input: &str) -> Vec<Instruction> {
-    let mut instructions = Vec::new();
+fn between(a: &Coord, b: &Coord) -> Coord {
+    let (x, y) = add(a, b);
+    (x/2, y/2)
+}
+
+fn parse(input: &str) -> Instructions {
+    let mut instructions_at = Vec::new();
+    let mut instructions_from = Vec::new();
+    let mut instructions_between = Vec::new();
     for line in input.lines() {
         if let Some((left, right)) = line.split_once("is") {
             let left = left.trim().to_string();
@@ -32,7 +44,7 @@ fn parse(input: &str) -> Vec<Instruction> {
                     let x:i32 = x_str.trim().parse().unwrap();
                     let y:i32 = y_str.trim().parse().unwrap();
                     let coord: Coord = (x, y);
-                    instructions.push(Instruction::At(left, coord));
+                    instructions_at.push((left, coord));
                 }
             }
             // From
@@ -42,7 +54,7 @@ fn parse(input: &str) -> Vec<Instruction> {
                     let from_y:i32 = from_y_str.trim().parse().unwrap();
                     let from_coord: Coord = (from_x, from_y);
                     let from_right = from_right.trim().to_string(); 
-                    instructions.push(Instruction::From(left, from_coord, from_right));
+                    instructions_from.push((left, from_coord, from_right));
                 }
             }
             // Between
@@ -50,16 +62,55 @@ fn parse(input: &str) -> Vec<Instruction> {
                 if let Some((between_left, between_right)) = between.trim().split_once("and") {
                     let between_left = between_left.trim().to_string();
                     let between_right = between_right.trim().to_string();
-                    instructions.push(Instruction::Between(left, between_left, between_right));
+                    instructions_between.push((left, between_left, between_right));
                 }
             }
         }
     }
-    instructions
+    (instructions_at, instructions_from, instructions_between)
 }
 
-fn shovel_coord(instructions: &[Instruction]) -> (i32, i32) {
-    (0, 0)
+fn shovel_coord(mut instructions: Instructions) -> (i32, i32) {
+    // The maps contains the location that are already known.
+    let mut coord_by_location: HashMap<String, Coord> = HashMap::new();
+    // At instructions
+    for at in instructions.0 { // This is easy
+        coord_by_location.insert(at.0, at.1);
+    }
+    let mut i;
+    while !coord_by_location.contains_key("SHOVEL") {
+        i = 0;
+        // From instructions
+        while i < instructions.1.len() {
+            let instr = instructions.1[i].clone();
+            // Check if the location name referenced in the from instructions
+            // is already in the map.
+            if let Some(from_coord) = coord_by_location.get(&instr.2) {
+                let new_coord = add(&instr.1, &from_coord);
+                coord_by_location.insert(instr.0, new_coord);
+                // Don't forget to remove this instructions since it has been consumed.
+                instructions.1.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        i = 0;
+        // Between instructions
+        while i < instructions.2.len() {
+            let instr = instructions.2[i].clone();
+            // Check if both location names are in the map.
+            if let (Some(between_coord1), Some(between_coord2)) = (
+                coord_by_location.get(&instr.1),
+                coord_by_location.get(&instr.2),) {
+                let new_coord = between(&between_coord1, &between_coord2);
+                coord_by_location.insert(instr.0, new_coord);
+                instructions.2.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+    *coord_by_location.get("SHOVEL").unwrap()
 }
 
 #[cfg(test)]
@@ -79,7 +130,7 @@ mod tests {
             D is between E and B
             ";
         let instructions = parse(&input);
-        let coord = shovel_coord(&instructions);
+        let coord = shovel_coord(instructions);
         assert_eq!(coord, (10185,13797));
     }
 }
