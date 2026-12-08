@@ -44,7 +44,7 @@ fn char_at(seed: &str, pos: usize) -> char {
         let reversed = n - 1 - offset;
         p = copied_from + reversed;
     }
-    return seed.as_bytes()[p] as char; // Assuming ASCII characters
+    seed.chars().nth(p).unwrap()
 }
 
 /// Note: `p_start` is 1-based in the puzzle input.
