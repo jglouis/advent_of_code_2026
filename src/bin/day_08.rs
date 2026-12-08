@@ -28,13 +28,10 @@ fn parse(input: &str) -> (&str, usize, usize) {
 /// has length n and is the reverse of the n characters starting at index n - 1.
 /// So character `offset` of chunk n is a copy of index (n - 1) + (n - 1 - offset).
 /// We keep jumping back to that source until we land inside the seed.
-fn char_at(seed: &str, pos: usize) -> u8 {
+fn char_at(seed: &str, pos: usize) -> char {
     let l = seed.len();
     let mut p = pos;
-    loop { // Loop until p is within the seed.
-        if p < l {
-            return seed.as_bytes()[p];
-        }
+    while p >= l { // Loop until p is within the seed.
         // Find which chunk (n value) holds the the current position p.
         // First chunk starts at l (seed length).
         let x = p - l;
@@ -47,12 +44,13 @@ fn char_at(seed: &str, pos: usize) -> u8 {
         let reversed = n - 1 - offset;
         p = copied_from + reversed;
     }
+    return seed.as_bytes()[p] as char; // Assuming ASCII characters
 }
 
 /// Note: `p_start` is 1-based in the puzzle input.
 fn pass(seed: &str, p_start: usize, p_length: usize) -> String {
     (0..p_length)
-        .map(|i| char_at(seed, p_start - 1 + i) as char)
+        .map(|i| char_at(seed, p_start - 1 + i))
         .collect()
 }
 
