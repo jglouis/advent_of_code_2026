@@ -73,14 +73,44 @@ enum Link {
     Unknown,
 }
 
-/// `paths` is a union-find over the cells: two cells have the same root when
-/// traces already link them into one path.
-fn root(paths: &mut [usize], mut cell: usize) -> usize {
-    while paths[cell] != cell {
-        paths[cell] = paths[paths[cell]];
-        cell = paths[cell];
+/// Remembers which cells are already connected to each other by traces, so
+/// that we can tell when a new link would close a loop.
+///
+/// This is a "union-find". Every cell has a parent: another cell of the same
+/// path, or itself. Following the parents from any cell ends at the one cell
+/// of the path that is its own parent, the path's root. Two cells are
+/// connected exactly when they lead to the same root.
+struct Paths {
+    parent: Vec<usize>,
+}
+
+impl Paths {
+    /// At first nothing is connected: every cell is alone and is its own root.
+    fn new(cell_count: usize) -> Self {
+        Paths { parent: (0..cell_count).collect() }
     }
-    cell
+
+    /// The root of the path `cell` is part of.
+    fn root(&mut self, mut cell: usize) -> usize {
+        while self.parent[cell] != cell {
+            // Only a shortcut for next time: skip one step by pointing this
+            // cell to its grandparent.
+            self.parent[cell] = self.parent[self.parent[cell]];
+            cell = self.parent[cell];
+        }
+        cell
+    }
+
+    /// A trace now links `a` and `b`: their two paths become a single one.
+    fn join(&mut self, a: usize, b: usize) {
+        let (root_a, root_b) = (self.root(a), self.root(b));
+        self.parent[root_a] = root_b;
+    }
+
+    /// Whether traces already lead from `a` to `b`.
+    fn connected(&mut self, a: usize, b: usize) -> bool {
+        self.root(a) == self.root(b)
+    }
 }
 
 /// The mainboard, stored row by row in one flat vector: the cell at
@@ -117,20 +147,23 @@ impl Board {
         (row < self.cells.len() / self.width && column < self.width).then_some(row * self.width + column)
     }
 
-    /// Records in `paths` the two cells the pipe at `cell` connects to.
-    fn link(&self, paths: &mut [usize], cell: usize) {
+    /// If `cell` is a pipe, records in `paths` that it is connected to the two
+    /// cells it opens toward. Does nothing for '.' and '#'.
+    fn join_pipe(&self, paths: &mut Paths, cell: usize) {
         let Some(open) = openings(self.cells[cell]) else { return };
         for d in open {
             if let Some(next) = self.neighbour(cell, d) {
-                let (a, b) = (root(paths, cell), root(paths, next));
-                paths[a] = b;
+                paths.join(cell, next);
             }
         }
     }
 
     /// Helps deduce a '.' cell by looking at its neighbours.
     /// Will return a '.' if it fails.
-    fn try_deduce_cell(&self, cell: usize, paths: &mut [usize], no_early_loop: bool) -> u8 {
+    ///
+    /// With `no_early_loop`, a neighbour this cell is already connected to is
+    /// ruled out, since linking the two would close a loop.
+    fn try_deduce_cell(&self, cell: usize, paths: &mut Paths, no_early_loop: bool) -> u8 {
         // Inspect all 4 cardinal neighbours and classify each connection as
         // impossible, mandatory or unknown.
         let links = Dir::ALL.map(|d| {
@@ -140,8 +173,9 @@ impl Board {
                 Some(o) if o.contains(&d.opposite()) => Link::Mandatory,
                 Some(_) => Link::Impossible,
                 None if self.cells[next] != b'.' => Link::Impossible, // '#' or anything else
-                // Both cells are ends of the same path: linking them closes a loop.
-                None if no_early_loop && root(paths, cell) == root(paths, next) => Link::Impossible,
+                // Both damaged cells are the two ends of the same path:
+                // linking them would close a loop.
+                None if no_early_loop && paths.connected(cell, next) => Link::Impossible,
                 None => Link::Unknown,
             }
         });
@@ -175,12 +209,15 @@ impl Board {
         assert!(!self.cells.contains(&b'.'), "Deduction alone got stuck");
     }
 
+    /// Sweeps over the damaged cells, deducing what it can. With `single_loop`,
+    /// it also uses the fact that the traces must form one loop and no more.
     fn deduce(&mut self, single_loop: bool) {
-        let mut paths: Vec<usize> = (0..self.cells.len()).collect();
+        // Start from the connections made by the pipes already on the board.
+        let mut paths = Paths::new(self.cells.len());
         for cell in 0..self.cells.len() {
-            self.link(&mut paths, cell);
+            self.join_pipe(&mut paths, cell);
         }
-        let mut damaged = self.cells.iter().filter(|&&c| c == b'.').count();
+        let mut damaged_left = self.cells.iter().filter(|&&c| c == b'.').count();
         // Each deduction can unlock neighbours, so sweep until nothing changes.
         loop {
             let mut changed = false;
@@ -188,13 +225,15 @@ impl Board {
                 if self.cells[cell] != b'.' {
                     continue;
                 }
-                // Only the link between the last two cells may close the loop.
-                let no_early_loop = single_loop && damaged > 2;
+                // A loop closed while other cells are still damaged would
+                // leave them out. Once only two are left, the link between
+                // them is the one that completes the single loop.
+                let no_early_loop = single_loop && damaged_left > 2;
                 let deduced = self.try_deduce_cell(cell, &mut paths, no_early_loop);
                 if deduced != b'.' {
                     self.cells[cell] = deduced;
-                    self.link(&mut paths, cell);
-                    damaged -= 1;
+                    self.join_pipe(&mut paths, cell);
+                    damaged_left -= 1;
                     changed = true;
                 }
             }
