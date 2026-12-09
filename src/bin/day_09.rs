@@ -1,13 +1,12 @@
-use std::fs;
+use std::{fmt, fs};
 
 fn main() {
     let input = fs::read_to_string("data/day_09.txt").expect("Cannot open data file");
-    let mut board = parse(&input);
-    partial_repair(&mut board);
-    let time = print_time(&board);
-    println!("{time}");
-    repair(&mut board);
-    println!("{}", print_time(&board));
+    let mut board = Board::parse(&input);
+    board.partial_repair();
+    println!("{}", board.print_time());
+    board.repair();
+    println!("{}", board.print_time());
 }
 
 // Directions: North, East, South, West.
@@ -53,15 +52,8 @@ enum Link {
     Unknown,
 }
 
-/// The cell next to (row, column) in direction `d`, unless that is off the board.
-fn neighbour(board: &[Vec<u8>], row: usize, column: usize, d: usize) -> Option<(usize, usize)> {
-    let r = row.checked_add_signed(DIRS[d].0)?;
-    let c = column.checked_add_signed(DIRS[d].1)?;
-    (r < board.len() && c < board[0].len()).then_some((r, c))
-}
-
-/// `paths` is a union-find over the cells (numbered row by row): two cells
-/// have the same root when traces already link them into one path.
+/// `paths` is a union-find over the cells: two cells have the same root when
+/// traces already link them into one path.
 fn root(paths: &mut [usize], mut cell: usize) -> usize {
     while paths[cell] != cell {
         paths[cell] = paths[paths[cell]];
@@ -70,115 +62,131 @@ fn root(paths: &mut [usize], mut cell: usize) -> usize {
     cell
 }
 
-/// Records in `paths` the two cells the pipe at (row, column) connects to.
-fn link(board: &[Vec<u8>], paths: &mut [usize], row: usize, column: usize) {
-    let Some(open) = openings(board[row][column]) else { return };
-    let width = board[0].len();
-    for d in (0..4).filter(|&d| open[d]) {
-        if let Some((r, c)) = neighbour(board, row, column, d) {
-            let (a, b) = (root(paths, row * width + column), root(paths, r * width + c));
-            paths[a] = b;
+/// The mainboard, stored row by row in one flat vector: the cell at
+/// (row, column) has index `row * width + column`.
+#[derive(PartialEq)]
+struct Board {
+    cells: Vec<u8>,
+    width: usize,
+}
+
+/// Prints the board the way the puzzle draws it.
+impl fmt::Debug for Board {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        for row in self.cells.chunks(self.width) {
+            writeln!(f, "{}", String::from_utf8_lossy(row))?;
         }
+        Ok(())
     }
 }
 
-/// Helps deduce a '.' cell by looking at its neighbours.
-/// Will return a '.' if it fails.
-fn try_deduce_cell(x: usize, y: usize, board: &[Vec<u8>], paths: &mut [usize], no_early_loop: bool) -> u8 {
-    let width = board[0].len();
-    // Inspect all 4 cardinal neighbours and classify each connection as
-    // impossible, mandatory or unknown.
-    let links: Vec<Link> = (0..4)
-        .map(|d| {
-            let Some((r, c)) = neighbour(board, x, y, d) else { return Link::Impossible };
-            match openings(board[r][c]) {
-                // The neighbour must open back toward us: the opposite direction.
-                Some(o) if o[(d + 2) % 4] => Link::Mandatory,
-                Some(_) => Link::Impossible,
-                None if board[r][c] != b'.' => Link::Impossible, // '#' or anything else
-                // Both cells are ends of the same path: linking them closes a loop.
-                None if no_early_loop && root(paths, x * width + y) == root(paths, r * width + c) => {
-                    Link::Impossible
-                }
-                None => Link::Unknown,
+impl Board {
+    fn parse(input: &str) -> Self {
+        let rows: Vec<&str> = input.lines().map(str::trim).filter(|row| !row.is_empty()).collect();
+        let width = rows[0].len();
+        assert!(rows.iter().all(|row| row.len() == width), "Rows have different lengths");
+        Board { cells: rows.concat().into_bytes(), width }
+    }
+
+    /// The cell next to `cell` in direction `d`, unless that is off the board.
+    fn neighbour(&self, cell: usize, d: usize) -> Option<usize> {
+        let row = (cell / self.width).checked_add_signed(DIRS[d].0)?;
+        let column = (cell % self.width).checked_add_signed(DIRS[d].1)?;
+        (row < self.cells.len() / self.width && column < self.width).then_some(row * self.width + column)
+    }
+
+    /// Records in `paths` the two cells the pipe at `cell` connects to.
+    fn link(&self, paths: &mut [usize], cell: usize) {
+        let Some(open) = openings(self.cells[cell]) else { return };
+        for d in (0..4).filter(|&d| open[d]) {
+            if let Some(next) = self.neighbour(cell, d) {
+                let (a, b) = (root(paths, cell), root(paths, next));
+                paths[a] = b;
             }
-        })
-        .collect();
-
-    let mandatory: Vec<usize> = (0..4).filter(|&d| links[d] == Link::Mandatory).collect();
-    let possible: Vec<usize> = (0..4).filter(|&d| links[d] != Link::Impossible).collect();
-
-    if mandatory.len() > 2 {
-        panic!("Cell ({x}, {y}) has {} mandatory connections", mandatory.len());
-    }
-    if mandatory.len() == 2 {
-        return pipe_for(mandatory[0], mandatory[1]);
-    }
-    // Two impossible => the two remaining directions are the connections.
-    if possible.len() == 2 {
-        return pipe_for(possible[0], possible[1]);
-    }
-    b'.'
-}
-
-fn parse(input: &str) -> Vec<Vec<u8>> {
-    input
-        .lines()
-        .map(|line| line.trim().as_bytes().to_vec())
-        .filter(|row| !row.is_empty())
-        .collect()
-}
-
-/// Deduces what it can from the neighbours alone.
-fn partial_repair(damaged_board: &mut [Vec<u8>]) {
-    deduce(damaged_board, false);
-}
-
-/// Deduces every cell, knowing that all the traces form one single loop.
-fn repair(damaged_board: &mut [Vec<u8>]) {
-    deduce(damaged_board, true);
-    assert!(!damaged_board.iter().flatten().any(|&c| c == b'.'), "Deduction alone got stuck");
-}
-
-fn deduce(board: &mut [Vec<u8>], single_loop: bool) {
-    let (max_r, max_c) = (board.len(), board[0].len());
-    let mut paths: Vec<usize> = (0..max_r * max_c).collect();
-    for row in 0..max_r {
-        for column in 0..max_c {
-            link(board, &mut paths, row, column);
         }
     }
-    let mut damaged = board.iter().flatten().filter(|&&c| c == b'.').count();
-    // Each deduction can unlock neighbours, so sweep until nothing changes.
-    loop {
-        let mut changed = false;
-        for row in 0..max_r {
-            for column in 0..max_c {
-                if board[row][column] != b'.' {
+
+    /// Helps deduce a '.' cell by looking at its neighbours.
+    /// Will return a '.' if it fails.
+    fn try_deduce_cell(&self, cell: usize, paths: &mut [usize], no_early_loop: bool) -> u8 {
+        // Inspect all 4 cardinal neighbours and classify each connection as
+        // impossible, mandatory or unknown.
+        let links: Vec<Link> = (0..4)
+            .map(|d| {
+                let Some(next) = self.neighbour(cell, d) else { return Link::Impossible };
+                match openings(self.cells[next]) {
+                    // The neighbour must open back toward us: the opposite direction.
+                    Some(o) if o[(d + 2) % 4] => Link::Mandatory,
+                    Some(_) => Link::Impossible,
+                    None if self.cells[next] != b'.' => Link::Impossible, // '#' or anything else
+                    // Both cells are ends of the same path: linking them closes a loop.
+                    None if no_early_loop && root(paths, cell) == root(paths, next) => Link::Impossible,
+                    None => Link::Unknown,
+                }
+            })
+            .collect();
+
+        let mandatory: Vec<usize> = (0..4).filter(|&d| links[d] == Link::Mandatory).collect();
+        let possible: Vec<usize> = (0..4).filter(|&d| links[d] != Link::Impossible).collect();
+
+        if mandatory.len() > 2 {
+            let (row, column) = (cell / self.width, cell % self.width);
+            panic!("Cell ({row}, {column}) has {} mandatory connections", mandatory.len());
+        }
+        if mandatory.len() == 2 {
+            return pipe_for(mandatory[0], mandatory[1]);
+        }
+        // Two impossible => the two remaining directions are the connections.
+        if possible.len() == 2 {
+            return pipe_for(possible[0], possible[1]);
+        }
+        b'.'
+    }
+
+    /// Deduces what it can from the neighbours alone.
+    fn partial_repair(&mut self) {
+        self.deduce(false);
+    }
+
+    /// Deduces every cell, knowing that all the traces form one single loop.
+    fn repair(&mut self) {
+        self.deduce(true);
+        assert!(!self.cells.contains(&b'.'), "Deduction alone got stuck");
+    }
+
+    fn deduce(&mut self, single_loop: bool) {
+        let mut paths: Vec<usize> = (0..self.cells.len()).collect();
+        for cell in 0..self.cells.len() {
+            self.link(&mut paths, cell);
+        }
+        let mut damaged = self.cells.iter().filter(|&&c| c == b'.').count();
+        // Each deduction can unlock neighbours, so sweep until nothing changes.
+        loop {
+            let mut changed = false;
+            for cell in 0..self.cells.len() {
+                if self.cells[cell] != b'.' {
                     continue;
                 }
                 // Only the link between the last two cells may close the loop.
                 let no_early_loop = single_loop && damaged > 2;
-                let deduced = try_deduce_cell(row, column, board, &mut paths, no_early_loop);
+                let deduced = self.try_deduce_cell(cell, &mut paths, no_early_loop);
                 if deduced != b'.' {
-                    board[row][column] = deduced;
-                    link(board, &mut paths, row, column);
+                    self.cells[cell] = deduced;
+                    self.link(&mut paths, cell);
                     damaged -= 1;
                     changed = true;
                 }
             }
-        }
-        if !changed {
-            break;
+            if !changed {
+                break;
+            }
         }
     }
-}
 
-fn print_time(board: &[Vec<u8>]) -> usize {
-    let mut total = 0;
-    for (i, row) in board.iter().enumerate() {
-        for (j, cell) in row.iter().enumerate() {
-            let base = match cell {
+    fn print_time(&self) -> usize {
+        let mut total = 0;
+        for (cell, c) in self.cells.iter().enumerate() {
+            let base = match c {
                 b'|' => 2,
                 b'-' => 3,
                 b'F' => 5,
@@ -187,11 +195,11 @@ fn print_time(board: &[Vec<u8>]) -> usize {
                 b'J' => 13,
                 _ => 0,
             };
-            let position_factor = 1 + i + 1000 * j;
+            let position_factor = 1 + cell / self.width + 1000 * (cell % self.width);
             total += base * position_factor;
         }
+        total
     }
-    total
 }
 
 #[cfg(test)]
@@ -205,9 +213,8 @@ mod tests {
             |#|
             L-J
             ";
-        let board = parse(input);
-        let time = print_time(&board);
-        assert_eq!(time, 50104);
+        let board = Board::parse(input);
+        assert_eq!(board.print_time(), 50104);
     }
 
     #[test]
@@ -220,11 +227,11 @@ mod tests {
             ......
             ...#..
             ";
-        let mut board = parse(input);
-        partial_repair(&mut board);
-        assert_eq!(print_time(&board), 290521);
-        repair(&mut board);
-        assert_eq!(print_time(&board), 662985);
+        let mut board = Board::parse(input);
+        board.partial_repair();
+        assert_eq!(board.print_time(), 290521);
+        board.repair();
+        assert_eq!(board.print_time(), 662985);
     }
 
     #[test]
@@ -241,8 +248,8 @@ mod tests {
             ..||..-.-.
             ..........
             ";
-        let mut board = parse(input);
-        partial_repair(&mut board);
+        let mut board = Board::parse(input);
+        board.partial_repair();
         let input_repaired = "\
             F7F-.....7
             |||F..|L..
@@ -255,13 +262,8 @@ mod tests {
             ||||..---7
             LJLJL----J
             ";
-        let board_repaired = parse(input_repaired);
-        for row in &board {
-            println!("{}", String::from_utf8_lossy(row));
-        }
-        assert_eq!(board, board_repaired);
-        let time = print_time(&board);
-        assert_eq!(time, 1853455);
+        assert_eq!(board, Board::parse(input_repaired));
+        assert_eq!(board.print_time(), 1853455);
 
         let input_repaired_full = "\
             F7F-7F7F-7
@@ -275,9 +277,8 @@ mod tests {
             |||||L---7
             LJLJL----J
             ";
-        let board_repaired_full = parse(input_repaired_full);
-        repair(&mut board);
-        assert_eq!(board, board_repaired_full);
-        assert_eq!(print_time(&board), 2663193);
+        board.repair();
+        assert_eq!(board, Board::parse(input_repaired_full));
+        assert_eq!(board.print_time(), 2663193);
     }
 }
