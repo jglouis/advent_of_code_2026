@@ -53,27 +53,54 @@ enum Link {
     Unknown,
 }
 
+/// The cell next to (row, column) in direction `d`, unless that is off the board.
+fn neighbour(board: &[Vec<u8>], row: usize, column: usize, d: usize) -> Option<(usize, usize)> {
+    let r = row.checked_add_signed(DIRS[d].0)?;
+    let c = column.checked_add_signed(DIRS[d].1)?;
+    (r < board.len() && c < board[0].len()).then_some((r, c))
+}
+
+/// `paths` is a union-find over the cells (numbered row by row): two cells
+/// have the same root when traces already link them into one path.
+fn root(paths: &mut [usize], mut cell: usize) -> usize {
+    while paths[cell] != cell {
+        paths[cell] = paths[paths[cell]];
+        cell = paths[cell];
+    }
+    cell
+}
+
+/// Records in `paths` the two cells the pipe at (row, column) connects to.
+fn link(board: &[Vec<u8>], paths: &mut [usize], row: usize, column: usize) {
+    let Some(open) = openings(board[row][column]) else { return };
+    let width = board[0].len();
+    for d in (0..4).filter(|&d| open[d]) {
+        if let Some((r, c)) = neighbour(board, row, column, d) {
+            let (a, b) = (root(paths, row * width + column), root(paths, r * width + c));
+            paths[a] = b;
+        }
+    }
+}
+
 /// Helps deduce a '.' cell by looking at its neighbours.
 /// Will return a '.' if it fails.
-fn try_deduce_cell(x: usize, y: usize, board: &[Vec<u8>]) -> u8 {
+fn try_deduce_cell(x: usize, y: usize, board: &[Vec<u8>], paths: &mut [usize], no_early_loop: bool) -> u8 {
+    let width = board[0].len();
     // Inspect all 4 cardinal neighbours and classify each connection as
     // impossible, mandatory or unknown.
-    let links: Vec<Link> = DIRS
-        .iter()
-        .enumerate()
-        .map(|(d, &(dr, dc))| {
-            let r = x as isize + dr;
-            let c = y as isize + dc;
-            if r < 0 || c < 0 || r as usize >= board.len() || c as usize >= board[0].len() {
-                return Link::Impossible;
-            }
-            let n = board[r as usize][c as usize];
-            match openings(n) {
+    let links: Vec<Link> = (0..4)
+        .map(|d| {
+            let Some((r, c)) = neighbour(board, x, y, d) else { return Link::Impossible };
+            match openings(board[r][c]) {
                 // The neighbour must open back toward us: the opposite direction.
                 Some(o) if o[(d + 2) % 4] => Link::Mandatory,
                 Some(_) => Link::Impossible,
-                None if n == b'.' => Link::Unknown,
-                None => Link::Impossible, // '#' or anything else
+                None if board[r][c] != b'.' => Link::Impossible, // '#' or anything else
+                // Both cells are ends of the same path: linking them closes a loop.
+                None if no_early_loop && root(paths, x * width + y) == root(paths, r * width + c) => {
+                    Link::Impossible
+                }
+                None => Link::Unknown,
             }
         })
         .collect();
@@ -102,260 +129,41 @@ fn parse(input: &str) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Full repair: the pipes form one single loop going through every cell that
-/// is not a '#'. Neighbour deduction alone is not enough for that, so this is
-/// a constraint solver working on the links between adjacent cells.
-fn repair(damaged_board: &mut Vec<Vec<u8>>) {
-    let mut solver = Solver::new(damaged_board);
-    if !solver.solve() {
-        panic!("The board cannot be repaired into a single loop");
-    }
-    solver.write_to(damaged_board);
+/// Deduces what it can from the neighbours alone.
+fn partial_repair(damaged_board: &mut [Vec<u8>]) {
+    deduce(damaged_board, false);
 }
 
-const UNKNOWN: u8 = 0;
-const ON: u8 = 1;
-const OFF: u8 = 2;
-
-enum Undo {
-    Edge(usize),
-    End(usize, usize),
+/// Deduces every cell, knowing that all the traces form one single loop.
+fn repair(damaged_board: &mut [Vec<u8>]) {
+    deduce(damaged_board, true);
+    assert!(!damaged_board.iter().flatten().any(|&c| c == b'.'), "Deduction alone got stuck");
 }
 
-/// Cells are numbered row by row. Every cell owns two edges: `2 * cell` links
-/// it to its east neighbour and `2 * cell + 1` to its south neighbour.
-struct Solver {
-    height: usize,
-    width: usize,
-    wall: Vec<bool>,
-    edges: Vec<u8>,
-    /// Number of ON edges around each cell.
-    degree: Vec<u8>,
-    /// For a cell at the end of a path of ON edges: the other end of that path.
-    end: Vec<usize>,
-    on_count: usize,
-    /// Number of cells the loop has to visit.
-    cell_count: usize,
-    trail: Vec<Undo>,
-    queue: Vec<usize>,
-}
-
-impl Solver {
-    fn new(board: &[Vec<u8>]) -> Self {
-        let height = board.len();
-        let width = board[0].len();
-        let size = height * width;
-        let wall: Vec<bool> = board.iter().flatten().map(|&c| c == b'#').collect();
-        let mut solver = Solver {
-            height,
-            width,
-            cell_count: wall.iter().filter(|&&w| !w).count(),
-            wall,
-            edges: vec![UNKNOWN; 2 * size],
-            degree: vec![0; size],
-            end: (0..size).collect(),
-            on_count: 0,
-            trail: Vec::new(),
-            queue: (0..size).collect(),
-        };
-        for (cell, &c) in board.iter().flatten().enumerate() {
-            let fixed = match c {
-                b'#' => Some([false; 4]),
-                _ => openings(c),
-            };
-            let Some(open) = fixed else { continue };
-            for d in 0..4 {
-                let ok = match solver.edge(cell, d) {
-                    Some(e) => solver.set(e, if open[d] { ON } else { OFF }),
-                    None => !open[d],
-                };
-                if !ok {
-                    panic!("Cell ({}, {}) is inconsistent", cell / width, cell % width);
-                }
-            }
-        }
-        solver
-    }
-
-    /// The edge leaving `cell` in direction `d`, if it stays on the board.
-    fn edge(&self, cell: usize, d: usize) -> Option<usize> {
-        let (row, column) = (cell / self.width, cell % self.width);
-        match d {
-            N => (row > 0).then(|| 2 * (cell - self.width) + 1),
-            E => (column + 1 < self.width).then_some(2 * cell),
-            S => (row + 1 < self.height).then_some(2 * cell + 1),
-            _ => (column > 0).then(|| 2 * (cell - 1)),
+fn deduce(board: &mut [Vec<u8>], single_loop: bool) {
+    let (max_r, max_c) = (board.len(), board[0].len());
+    let mut paths: Vec<usize> = (0..max_r * max_c).collect();
+    for row in 0..max_r {
+        for column in 0..max_c {
+            link(board, &mut paths, row, column);
         }
     }
-
-    /// The two cells linked by an edge.
-    fn cells_of(&self, e: usize) -> (usize, usize) {
-        let cell = e / 2;
-        (cell, if e % 2 == 0 { cell + 1 } else { cell + self.width })
-    }
-
-    /// Decides an edge. Returns false when this contradicts the rules.
-    fn set(&mut self, e: usize, value: u8) -> bool {
-        if self.edges[e] != UNKNOWN {
-            return self.edges[e] == value;
-        }
-        let (a, b) = self.cells_of(e);
-        if value == ON {
-            if self.degree[a] == 2 || self.degree[b] == 2 {
-                return false;
-            }
-            let (end_a, end_b) = (self.end[a], self.end[b]);
-            let last_edge = self.on_count + 1 == self.cell_count;
-            if end_a == b {
-                // This closes a loop, which is only fine if it is the whole loop.
-                if !last_edge {
-                    return false;
-                }
-            } else {
-                // Two paths get merged into one.
-                self.trail.push(Undo::End(end_a, self.end[end_a]));
-                self.trail.push(Undo::End(end_b, self.end[end_b]));
-                self.end[end_a] = end_b;
-                self.end[end_b] = end_a;
-            }
-            self.edges[e] = ON;
-            self.degree[a] += 1;
-            self.degree[b] += 1;
-            self.on_count += 1;
-            self.trail.push(Undo::Edge(e));
-            // The two ends of the merged path must not be joined too early.
-            if end_a != b && self.on_count + 1 != self.cell_count {
-                for d in 0..4 {
-                    if let Some(f) = self.edge(end_a, d) {
-                        let (x, y) = self.cells_of(f);
-                        if (x == end_b || y == end_b) && self.edges[f] == UNKNOWN {
-                            self.set(f, OFF);
-                        }
-                    }
-                }
-            }
-        } else {
-            self.edges[e] = OFF;
-            self.trail.push(Undo::Edge(e));
-        }
-        self.queue.push(a);
-        self.queue.push(b);
-        true
-    }
-
-    fn undo(&mut self, mark: usize) {
-        while self.trail.len() > mark {
-            match self.trail.pop().unwrap() {
-                Undo::End(cell, previous) => self.end[cell] = previous,
-                Undo::Edge(e) => {
-                    if self.edges[e] == ON {
-                        let (a, b) = self.cells_of(e);
-                        self.degree[a] -= 1;
-                        self.degree[b] -= 1;
-                        self.on_count -= 1;
-                    }
-                    self.edges[e] = UNKNOWN;
-                }
-            }
-        }
-    }
-
-    /// Every cell has exactly two ON edges: apply that until nothing moves.
-    fn propagate(&mut self) -> bool {
-        while let Some(cell) = self.queue.pop() {
-            if self.wall[cell] {
-                continue;
-            }
-            let around: Vec<usize> = (0..4).filter_map(|d| self.edge(cell, d)).collect();
-            let on = around.iter().filter(|&&e| self.edges[e] == ON).count();
-            let unknown = around.iter().filter(|&&e| self.edges[e] == UNKNOWN).count();
-            let forced = if on > 2 || on + unknown < 2 {
-                self.queue.clear();
-                return false;
-            } else if on == 2 {
-                OFF
-            } else if on + unknown == 2 {
-                ON
-            } else {
-                continue;
-            };
-            for e in around {
-                if self.edges[e] == UNKNOWN && !self.set(e, forced) {
-                    self.queue.clear();
-                    return false;
-                }
-            }
-        }
-        true
-    }
-
-    /// Next edge to guess: the one extending the most constrained path end.
-    fn pick(&self) -> Option<usize> {
-        let mut best: Option<(usize, usize)> = None;
-        for cell in 0..self.wall.len() {
-            let mut unknown = (0..4)
-                .filter_map(|d| self.edge(cell, d))
-                .filter(|&e| self.edges[e] == UNKNOWN);
-            let Some(first) = unknown.next() else { continue };
-            let score = 2 * (1 + unknown.count()) + usize::from(self.degree[cell] == 0);
-            if best.is_none_or(|(s, _)| score < s) {
-                best = Some((score, first));
-            }
-        }
-        best.map(|(_, e)| e)
-    }
-
-    /// Depth-first search over the edges propagation could not decide.
-    fn solve(&mut self) -> bool {
-        if !self.propagate() {
-            return false;
-        }
-        let mut guesses: Vec<(usize, usize)> = Vec::new();
-        loop {
-            let Some(e) = self.pick() else { return true };
-            guesses.push((self.trail.len(), e));
-            if self.set(e, ON) && self.propagate() {
-                continue;
-            }
-            // Dead end: go back to the last guess that can still be flipped.
-            loop {
-                let Some((mark, e)) = guesses.pop() else { return false };
-                self.queue.clear();
-                self.undo(mark);
-                if self.set(e, OFF) && self.propagate() {
-                    break;
-                }
-            }
-        }
-    }
-
-    fn write_to(&self, board: &mut [Vec<u8>]) {
-        for cell in 0..self.wall.len() {
-            if self.wall[cell] {
-                continue;
-            }
-            let open: Vec<usize> = (0..4)
-                .filter(|&d| self.edge(cell, d).is_some_and(|e| self.edges[e] == ON))
-                .collect();
-            board[cell / self.width][cell % self.width] = pipe_for(open[0], open[1]);
-        }
-    }
-}
-
-fn partial_repair(damaged_board: &mut Vec<Vec<u8>>) {
-    let max_r = damaged_board.len();
-    let max_c = damaged_board[0].len();
+    let mut damaged = board.iter().flatten().filter(|&&c| c == b'.').count();
     // Each deduction can unlock neighbours, so sweep until nothing changes.
     loop {
         let mut changed = false;
         for row in 0..max_r {
             for column in 0..max_c {
-                if damaged_board[row][column] != b'.' {
+                if board[row][column] != b'.' {
                     continue;
                 }
-                let deduced = try_deduce_cell(row, column, damaged_board);
+                // Only the link between the last two cells may close the loop.
+                let no_early_loop = single_loop && damaged > 2;
+                let deduced = try_deduce_cell(row, column, board, &mut paths, no_early_loop);
                 if deduced != b'.' {
-                    damaged_board[row][column] = deduced;
+                    board[row][column] = deduced;
+                    link(board, &mut paths, row, column);
+                    damaged -= 1;
                     changed = true;
                 }
             }
@@ -400,6 +208,23 @@ mod tests {
         let board = parse(input);
         let time = print_time(&board);
         assert_eq!(time, 50104);
+    }
+
+    #[test]
+    fn example_small_board() {
+        let input = "\
+            ...#..
+            ......
+            F...F.
+            L..7..
+            ......
+            ...#..
+            ";
+        let mut board = parse(input);
+        partial_repair(&mut board);
+        assert_eq!(print_time(&board), 290521);
+        repair(&mut board);
+        assert_eq!(print_time(&board), 662985);
     }
 
     #[test]
