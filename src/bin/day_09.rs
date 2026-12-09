@@ -3,9 +3,11 @@ use std::fs;
 fn main() {
     let input = fs::read_to_string("data/day_09.txt").expect("Cannot open data file");
     let mut board = parse(&input);
-    repair(&mut board);
+    partial_repair(&mut board);
     let time = print_time(&board);
     println!("{time}");
+    repair(&mut board);
+    println!("{}", print_time(&board));
 }
 
 // Directions: North, East, South, West.
@@ -100,7 +102,247 @@ fn parse(input: &str) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// Full repair: the pipes form one single loop going through every cell that
+/// is not a '#'. Neighbour deduction alone is not enough for that, so this is
+/// a constraint solver working on the links between adjacent cells.
 fn repair(damaged_board: &mut Vec<Vec<u8>>) {
+    let mut solver = Solver::new(damaged_board);
+    if !solver.solve() {
+        panic!("The board cannot be repaired into a single loop");
+    }
+    solver.write_to(damaged_board);
+}
+
+const UNKNOWN: u8 = 0;
+const ON: u8 = 1;
+const OFF: u8 = 2;
+
+enum Undo {
+    Edge(usize),
+    End(usize, usize),
+}
+
+/// Cells are numbered row by row. Every cell owns two edges: `2 * cell` links
+/// it to its east neighbour and `2 * cell + 1` to its south neighbour.
+struct Solver {
+    height: usize,
+    width: usize,
+    wall: Vec<bool>,
+    edges: Vec<u8>,
+    /// Number of ON edges around each cell.
+    degree: Vec<u8>,
+    /// For a cell at the end of a path of ON edges: the other end of that path.
+    end: Vec<usize>,
+    on_count: usize,
+    /// Number of cells the loop has to visit.
+    cell_count: usize,
+    trail: Vec<Undo>,
+    queue: Vec<usize>,
+}
+
+impl Solver {
+    fn new(board: &[Vec<u8>]) -> Self {
+        let height = board.len();
+        let width = board[0].len();
+        let size = height * width;
+        let wall: Vec<bool> = board.iter().flatten().map(|&c| c == b'#').collect();
+        let mut solver = Solver {
+            height,
+            width,
+            cell_count: wall.iter().filter(|&&w| !w).count(),
+            wall,
+            edges: vec![UNKNOWN; 2 * size],
+            degree: vec![0; size],
+            end: (0..size).collect(),
+            on_count: 0,
+            trail: Vec::new(),
+            queue: (0..size).collect(),
+        };
+        for (cell, &c) in board.iter().flatten().enumerate() {
+            let fixed = match c {
+                b'#' => Some([false; 4]),
+                _ => openings(c),
+            };
+            let Some(open) = fixed else { continue };
+            for d in 0..4 {
+                let ok = match solver.edge(cell, d) {
+                    Some(e) => solver.set(e, if open[d] { ON } else { OFF }),
+                    None => !open[d],
+                };
+                if !ok {
+                    panic!("Cell ({}, {}) is inconsistent", cell / width, cell % width);
+                }
+            }
+        }
+        solver
+    }
+
+    /// The edge leaving `cell` in direction `d`, if it stays on the board.
+    fn edge(&self, cell: usize, d: usize) -> Option<usize> {
+        let (row, column) = (cell / self.width, cell % self.width);
+        match d {
+            N => (row > 0).then(|| 2 * (cell - self.width) + 1),
+            E => (column + 1 < self.width).then_some(2 * cell),
+            S => (row + 1 < self.height).then_some(2 * cell + 1),
+            _ => (column > 0).then(|| 2 * (cell - 1)),
+        }
+    }
+
+    /// The two cells linked by an edge.
+    fn cells_of(&self, e: usize) -> (usize, usize) {
+        let cell = e / 2;
+        (cell, if e % 2 == 0 { cell + 1 } else { cell + self.width })
+    }
+
+    /// Decides an edge. Returns false when this contradicts the rules.
+    fn set(&mut self, e: usize, value: u8) -> bool {
+        if self.edges[e] != UNKNOWN {
+            return self.edges[e] == value;
+        }
+        let (a, b) = self.cells_of(e);
+        if value == ON {
+            if self.degree[a] == 2 || self.degree[b] == 2 {
+                return false;
+            }
+            let (end_a, end_b) = (self.end[a], self.end[b]);
+            let last_edge = self.on_count + 1 == self.cell_count;
+            if end_a == b {
+                // This closes a loop, which is only fine if it is the whole loop.
+                if !last_edge {
+                    return false;
+                }
+            } else {
+                // Two paths get merged into one.
+                self.trail.push(Undo::End(end_a, self.end[end_a]));
+                self.trail.push(Undo::End(end_b, self.end[end_b]));
+                self.end[end_a] = end_b;
+                self.end[end_b] = end_a;
+            }
+            self.edges[e] = ON;
+            self.degree[a] += 1;
+            self.degree[b] += 1;
+            self.on_count += 1;
+            self.trail.push(Undo::Edge(e));
+            // The two ends of the merged path must not be joined too early.
+            if end_a != b && self.on_count + 1 != self.cell_count {
+                for d in 0..4 {
+                    if let Some(f) = self.edge(end_a, d) {
+                        let (x, y) = self.cells_of(f);
+                        if (x == end_b || y == end_b) && self.edges[f] == UNKNOWN {
+                            self.set(f, OFF);
+                        }
+                    }
+                }
+            }
+        } else {
+            self.edges[e] = OFF;
+            self.trail.push(Undo::Edge(e));
+        }
+        self.queue.push(a);
+        self.queue.push(b);
+        true
+    }
+
+    fn undo(&mut self, mark: usize) {
+        while self.trail.len() > mark {
+            match self.trail.pop().unwrap() {
+                Undo::End(cell, previous) => self.end[cell] = previous,
+                Undo::Edge(e) => {
+                    if self.edges[e] == ON {
+                        let (a, b) = self.cells_of(e);
+                        self.degree[a] -= 1;
+                        self.degree[b] -= 1;
+                        self.on_count -= 1;
+                    }
+                    self.edges[e] = UNKNOWN;
+                }
+            }
+        }
+    }
+
+    /// Every cell has exactly two ON edges: apply that until nothing moves.
+    fn propagate(&mut self) -> bool {
+        while let Some(cell) = self.queue.pop() {
+            if self.wall[cell] {
+                continue;
+            }
+            let around: Vec<usize> = (0..4).filter_map(|d| self.edge(cell, d)).collect();
+            let on = around.iter().filter(|&&e| self.edges[e] == ON).count();
+            let unknown = around.iter().filter(|&&e| self.edges[e] == UNKNOWN).count();
+            let forced = if on > 2 || on + unknown < 2 {
+                self.queue.clear();
+                return false;
+            } else if on == 2 {
+                OFF
+            } else if on + unknown == 2 {
+                ON
+            } else {
+                continue;
+            };
+            for e in around {
+                if self.edges[e] == UNKNOWN && !self.set(e, forced) {
+                    self.queue.clear();
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Next edge to guess: the one extending the most constrained path end.
+    fn pick(&self) -> Option<usize> {
+        let mut best: Option<(usize, usize)> = None;
+        for cell in 0..self.wall.len() {
+            let mut unknown = (0..4)
+                .filter_map(|d| self.edge(cell, d))
+                .filter(|&e| self.edges[e] == UNKNOWN);
+            let Some(first) = unknown.next() else { continue };
+            let score = 2 * (1 + unknown.count()) + usize::from(self.degree[cell] == 0);
+            if best.is_none_or(|(s, _)| score < s) {
+                best = Some((score, first));
+            }
+        }
+        best.map(|(_, e)| e)
+    }
+
+    /// Depth-first search over the edges propagation could not decide.
+    fn solve(&mut self) -> bool {
+        if !self.propagate() {
+            return false;
+        }
+        let mut guesses: Vec<(usize, usize)> = Vec::new();
+        loop {
+            let Some(e) = self.pick() else { return true };
+            guesses.push((self.trail.len(), e));
+            if self.set(e, ON) && self.propagate() {
+                continue;
+            }
+            // Dead end: go back to the last guess that can still be flipped.
+            loop {
+                let Some((mark, e)) = guesses.pop() else { return false };
+                self.queue.clear();
+                self.undo(mark);
+                if self.set(e, OFF) && self.propagate() {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn write_to(&self, board: &mut [Vec<u8>]) {
+        for cell in 0..self.wall.len() {
+            if self.wall[cell] {
+                continue;
+            }
+            let open: Vec<usize> = (0..4)
+                .filter(|&d| self.edge(cell, d).is_some_and(|e| self.edges[e] == ON))
+                .collect();
+            board[cell / self.width][cell % self.width] = pipe_for(open[0], open[1]);
+        }
+    }
+}
+
+fn partial_repair(damaged_board: &mut Vec<Vec<u8>>) {
     let max_r = damaged_board.len();
     let max_c = damaged_board[0].len();
     // Each deduction can unlock neighbours, so sweep until nothing changes.
@@ -175,7 +417,7 @@ mod tests {
             ..........
             ";
         let mut board = parse(input);
-        repair(&mut board);
+        partial_repair(&mut board);
         let input_repaired = "\
             F7F-.....7
             |||F..|L..
@@ -195,5 +437,22 @@ mod tests {
         assert_eq!(board, board_repaired);
         let time = print_time(&board);
         assert_eq!(time, 1853455);
+
+        let input_repaired_full = "\
+            F7F-7F7F-7
+            |||FJ||L7|
+            ||||FJL-J|
+            |LJLJF---J
+            L--7#L---7
+            F--JF-7F7|
+            |F7#L7||||
+            |||F7|LJLJ
+            |||||L---7
+            LJLJL----J
+            ";
+        let board_repaired_full = parse(&input_repaired_full);
+        repair(&mut board);
+        assert_eq!(board, board_repaired_full);
+        assert_eq!(print_time(&board), 2663193);
     }
 }
