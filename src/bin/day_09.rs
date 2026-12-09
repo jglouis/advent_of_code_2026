@@ -275,7 +275,7 @@ mod tests {
             |||||L---7
             LJLJL----J
             ";
-        let board_repaired_full = parse(&input_repaired_full);
+        let board_repaired_full = parse(input_repaired_full);
         repair(&mut board);
         assert_eq!(board, board_repaired_full);
         assert_eq!(print_time(&board), 2663193);

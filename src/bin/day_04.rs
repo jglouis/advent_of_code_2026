@@ -64,7 +64,7 @@ mod tests {
             ??b?????
             ???
             ";
-        let total = total_instr(&input);
+        let total = total_instr(input);
         assert_eq!(total, 16);
     }
 

@@ -85,10 +85,8 @@ fn find(eqs: Vec<Equation>, ids: &HashMap<String, usize>, target: &str) -> Optio
         }
         pivots.insert(p, eq);
         // A variable is determined if its row contains nothing but itself.
-        if let Some(row) = ids.get(target).and_then(|v| pivots.get(v)) {
-            if row.coefs.len() == 1 {
+        if let Some(row) = ids.get(target).and_then(|v| pivots.get(v)) && row.coefs.len() == 1 {
                 return Some((row.cx.n / row.cx.d, row.cy.n / row.cy.d));
-            }
         }
     }
     None
@@ -147,7 +145,7 @@ mod tests {
             F is at 9960,13817
             D is between E and B
             ";
-        let (equations, ids) = parse(&input);
+        let (equations, ids) = parse(input);
         let coord = find(equations, &ids, "SHOVEL").expect("Item not found!");
         assert_eq!(coord, (10185,13797));
     }

@@ -37,6 +37,7 @@ fn char_at(seed: &str, pos: usize) -> char {
         let x = p - l;
         // Largest n with n(n-1)/2 <= x
         // Solution of the quadratic equation n² - n - 2x = 0
+        #[allow(clippy::manual_div_ceil)]
         let n = (1 + (1 + 8 * x).isqrt()) / 2;
         let chunk_start = l + (n - 1) * n / 2;
         let offset = p - chunk_start;
@@ -65,7 +66,7 @@ mod tests {
             Password start: 60
             Password length: 8
             ";
-        let (seed, p_start, p_length) = parse(&input);
+        let (seed, p_start, p_length) = parse(input);
         let password = pass(seed, p_start, p_length);
         assert_eq!(password, "dceacbed");
     }
