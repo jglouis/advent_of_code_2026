@@ -153,11 +153,11 @@ impl Labyrinth {
         let mut fewest = HashMap::from([(start.clone(), 0)]);
         // Ordered by instructions sent plus the estimate of those still needed.
         let mut queue = BinaryHeap::from([Reverse((estimate(&start), 0, start))]);
-        while let Some(Reverse((_, sent, robots))) = queue.pop() {
+        while let Some(Reverse((_, total_instr, robots))) = queue.pop() {
             if robots.iter().all(|&pos| self.content[pos] == Tile::Shelter) {
-                return sent;
+                return total_instr;
             }
-            if fewest[&robots] < sent {
+            if fewest[&robots] < total_instr {
                 // These positions have since been reached with fewer instructions.
                 continue;
             }
@@ -166,10 +166,10 @@ impl Labyrinth {
                     .iter()
                     .map(|&pos| self.step(pos, dir).unwrap_or(pos))
                     .collect();
-                let sent = sent + 1;
-                if fewest.get(&moved).is_none_or(|&known| sent < known) {
-                    fewest.insert(moved.clone(), sent);
-                    queue.push(Reverse((sent + estimate(&moved), sent, moved)));
+                let total_instr = total_instr + 1;
+                if fewest.get(&moved).is_none_or(|&known| total_instr < known) {
+                    fewest.insert(moved.clone(), total_instr);
+                    queue.push(Reverse((total_instr + estimate(&moved), total_instr, moved)));
                 }
             }
         }
