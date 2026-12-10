@@ -1,4 +1,5 @@
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::fmt::{self, Write};
 use std::fs;
 
@@ -10,6 +11,20 @@ fn main() {
     // }
     let solution: usize = labyrinths.iter().map(|l| l.solve()).product();
     println!("{solution}");
+    let solution: usize = labyrinths.iter().map(|l| l.solve_broadcast()).product();
+    println!("{solution}");
+}
+
+#[derive(Clone, Copy)]
+enum Dir {
+    North,
+    East,
+    South,
+    West,
+}
+
+impl Dir {
+    const ALL: [Dir; 4] = [Dir::North, Dir::East, Dir::South, Dir::West];
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -104,7 +119,7 @@ impl Labyrinth {
                 return Some(steps);
             }
             for next in self.neighbors(pos) {
-                if !visited[next] && self.content[next] != Tile::Crystal {
+                if !visited[next] {
                     visited[next] = true;
                     queue.push_back((next, steps + 1));
                 }
@@ -113,14 +128,93 @@ impl Labyrinth {
         None
     }
 
-    /// Positions directly above, below, left and right of `pos` that are inside the grid.
+    /// Returns the fewest broadcast instructions needed to have every robot in a shelter at
+    /// the same time. A broadcast instruction moves every robot that is able to move.
+    ///
+    /// This is an A* search over the positions of all robots at once. Its estimate of the
+    /// remaining instructions is the distance to a shelter of the robot that is furthest
+    /// from one, which can never be more than what is really needed.
+    ///
+    /// Robots are assumed to be alone in their compartment, so they never block each other.
+    fn solve_broadcast(&self) -> usize {
+        let distances = self.shelter_distances();
+        let estimate = |robots: &[usize]| {
+            robots
+                .iter()
+                .map(|&pos| distances[pos].expect("robot cannot reach any shelter"))
+                .max()
+                .unwrap_or(0)
+        };
+
+        let start = self.robots_pos.clone();
+        // Fewest instructions found so far to bring the robots to each set of positions.
+        let mut fewest = HashMap::from([(start.clone(), 0)]);
+        // Ordered by instructions sent plus the estimate of those still needed.
+        let mut queue = BinaryHeap::from([Reverse((estimate(&start), 0, start))]);
+        while let Some(Reverse((_, sent, robots))) = queue.pop() {
+            if robots.iter().all(|&pos| self.content[pos] == Tile::Shelter) {
+                return sent;
+            }
+            if fewest[&robots] < sent {
+                // These positions have since been reached with fewer instructions.
+                continue;
+            }
+            for dir in Dir::ALL {
+                let moved: Vec<usize> = robots
+                    .iter()
+                    .map(|&pos| self.step(pos, dir).unwrap_or(pos))
+                    .collect();
+                let sent = sent + 1;
+                if fewest.get(&moved).is_none_or(|&known| sent < known) {
+                    fewest.insert(moved.clone(), sent);
+                    queue.push(Reverse((sent + estimate(&moved), sent, moved)));
+                }
+            }
+        }
+        panic!("robots cannot all be in a shelter at the same time");
+    }
+
+    /// Breadth-first search from every shelter at once: the number of steps from each tile
+    /// to its nearest shelter, or `None` if no shelter can be reached from it.
+    fn shelter_distances(&self) -> Vec<Option<usize>> {
+        let mut distances = vec![None; self.content.len()];
+        let mut queue = VecDeque::new();
+        for (pos, tile) in self.content.iter().enumerate() {
+            if *tile == Tile::Shelter {
+                distances[pos] = Some(0);
+                queue.push_back((pos, 0));
+            }
+        }
+        while let Some((pos, steps)) = queue.pop_front() {
+            for next in self.neighbors(pos) {
+                if distances[next].is_none() {
+                    distances[next] = Some(steps + 1);
+                    queue.push_back((next, steps + 1));
+                }
+            }
+        }
+        distances
+    }
+
+    /// Tiles a robot can move to from `pos` in a single step.
     fn neighbors(&self, pos: usize) -> impl Iterator<Item = usize> {
+        Dir::ALL
+            .into_iter()
+            .filter_map(move |dir| self.step(pos, dir))
+    }
+
+    /// The tile reached by moving from `pos` in direction `dir`, or `None` if that tile is
+    /// a crystal or outside the grid.
+    fn step(&self, pos: usize, dir: Dir) -> Option<usize> {
         let col = pos % self.width;
-        let up = pos.checked_sub(self.width);
-        let down = Some(pos + self.width).filter(|&p| p < self.content.len());
-        let left = (col > 0).then(|| pos - 1);
-        let right = (col + 1 < self.width).then(|| pos + 1);
-        [up, down, left, right].into_iter().flatten()
+        let next = match dir {
+            Dir::North => pos.checked_sub(self.width)?,
+            Dir::South => pos + self.width,
+            Dir::West if col > 0 => pos - 1,
+            Dir::East if col + 1 < self.width => pos + 1,
+            Dir::West | Dir::East => return None,
+        };
+        (self.content.get(next)? != &Tile::Crystal).then_some(next)
     }
 }
 
@@ -143,9 +237,7 @@ impl fmt::Debug for Labyrinth {
 mod tests {
     use super::*;
 
-    #[test]
-    fn example() {
-        let input = "\
+    const EXAMPLE: &str = "\
             ###################
             #@#...#@....#@....#
             #.#.#.#.###.#.#####
@@ -172,11 +264,22 @@ mod tests {
             #.#....S#.....#S#...#..S#
             #########################
         ";
+
+    #[test]
+    fn example() {
+        let input = EXAMPLE;
         Labyrinth::parse(input);
-        let labyrinths = Labyrinth::parse(&input);
+        let labyrinths = Labyrinth::parse(input);
         let mut labyrinths = labyrinths.iter();
         assert_eq!(labyrinths.next().unwrap().solve(), 28);
         assert_eq!(labyrinths.next().unwrap().solve(), 36);
         assert_eq!(labyrinths.next().unwrap().solve(), 48);
+    }
+
+    #[test]
+    fn example_broadcast() {
+        let labyrinths = Labyrinth::parse(EXAMPLE);
+        let instructions: Vec<usize> = labyrinths.iter().map(|l| l.solve_broadcast()).collect();
+        assert_eq!(instructions, [21, 16, 34]);
     }
 }
