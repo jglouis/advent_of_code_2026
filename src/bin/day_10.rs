@@ -80,16 +80,18 @@ impl Labyrinth {
             rows.iter().all(|row| row.len() == width),
             "rows have different lengths"
         );
+        let mut robots_pos = Vec::new();
         let content: Vec<Tile> = rows
             .iter()
             .flat_map(|row| row.bytes())
-            .map(|c| Tile::parse(c).expect("invalid character"))
-            .collect();
-        let robots_pos = content
-            .iter()
             .enumerate()
-            .filter(|(_, tile)| **tile == Tile::Robot)
-            .map(|(pos, _)| pos)
+            .map(|(pos, c)| {
+                let tile = Tile::parse(c).expect("invalid character");
+                if tile == Tile::Robot {
+                    robots_pos.push(pos);
+                }
+                tile
+            })
             .collect();
         Self {
             robots_pos,
@@ -264,6 +266,13 @@ mod tests {
             #.#....S#.....#S#...#..S#
             #########################
         ";
+
+    #[test]
+    fn parse_robot_positions() {
+        let labyrinths = Labyrinth::parse("@..@\n.@S@");
+        assert_eq!(labyrinths[0].robots_pos, [0, 3, 5, 7]);
+        assert_eq!(format!("{:?}", labyrinths[0]), "Labyrinth 4x2\n@..@\n.@S@");
+    }
 
     #[test]
     fn example() {
